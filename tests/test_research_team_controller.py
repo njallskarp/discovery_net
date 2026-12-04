@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 from discovery_net.research_team import controller
 
@@ -25,7 +25,7 @@ def _write_prompt(
     *,
     role: str = "researcher",
     mode: str = "continuous",
-    effort: str = "xhigh",
+    effort: str = "default",
     tier: str = "default",
     workspace: Path | None = None,
     contract_confirmed: bool = True,
@@ -117,7 +117,7 @@ def test_controller_preserves_visible_prompt_history_and_retired_state(tmp_path:
     first_prompt = tmp_path / "first.md"
     second_prompt = tmp_path / "second.md"
     _write_prompt(first_prompt, body="First mandate.")
-    _write_prompt(second_prompt, effort="high", body="Second mandate.")
+    _write_prompt(second_prompt, body="Second mandate.")
 
     created = _run_controller(environment, "new", "researcher-1", first_prompt)
     assert "created and started" in created.stdout
@@ -125,7 +125,7 @@ def test_controller_preserves_visible_prompt_history_and_retired_state(tmp_path:
 
     shown = _run_controller(environment, "prompt", "researcher-1")
     assert "First mandate." in shown.stdout
-    assert "effort: xhigh" in shown.stdout
+    assert "effort: default" in shown.stdout
 
     followup = tmp_path / "followup.md"
     followup.write_text("Stay in this area, but avoid duplicating the other lane.\n")
@@ -163,7 +163,7 @@ def test_controller_rejects_unconfirmed_contract_and_invalid_runtime(tmp_path: P
     assert result.returncode != 0
     assert "unsupported effort" in result.stderr
 
-    text = invalid_prompt.read_text().replace("effort: ultra", "effort: high")
+    text = invalid_prompt.read_text().replace("effort: ultra", "effort: default")
     invalid_prompt.write_text(text.replace("tier: default", "tier: priority"))
     result = subprocess.run(
         [sys.executable, _controller_path(), "new", "researcher-1", invalid_prompt],
@@ -185,6 +185,31 @@ def test_controller_rejects_unconfirmed_contract_and_invalid_runtime(tmp_path: P
     )
     assert result.returncode != 0
     assert "contract-confirmed must be true" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("setting", "message"),
+    [
+        ("runner: codex", "unsupported runner"),
+        ("runner: claude-code", "unsupported runner"),
+        ("max-pass-usd: 5", "cannot enforce max-pass-usd"),
+        ("web-search: cached", "disabled or live"),
+    ],
+)
+def test_old_contracts_remain_inspectable_but_cannot_launch(
+    tmp_path: Path, setting: str, message: str
+) -> None:
+    prompt = tmp_path / "prompt.md"
+    _write_prompt(prompt)
+    text = prompt.read_text()
+    if setting.startswith("web-search:"):
+        text = text.replace("web-search: live", setting)
+    else:
+        text = setting + "\n" + text
+    prompt.write_text(text)
+    assert controller.parse_prompt(prompt, for_execution=False).role == "researcher"
+    with pytest.raises(controller.ControllerError, match=message):
+        controller.parse_prompt(prompt)
 
 
 def test_controller_requires_and_checks_accessible_github_repository(tmp_path: Path) -> None:
@@ -267,90 +292,6 @@ def test_controller_is_packaged_and_old_linux_adapter_is_removed() -> None:
     assert not (_skill_root() / "scripts/run-agent").exists()
     assert not (_skill_root() / "assets/research-team-agent@.service").exists()
     compile(source, str(controller.__file__), "exec")
-
-
-def test_sdk_pass_resumes_thread_records_usage_and_avoids_repeating_prompt(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    monkeypatch.setenv("DISCOVERY_RESEARCH_TEAM_ROOT", str(tmp_path / "state"))
-    controller.ensure_state()
-    prompt = controller.prompt_path("principal-1")
-    _write_prompt(
-        prompt,
-        role="principal",
-        mode="oneshot",
-        effort="high",
-        tier="flex",
-        workspace=tmp_path / "workspace",
-        body="Inspect the team independently.",
-    )
-    controller.state_path("work", "principal-1", "reports").mkdir(parents=True)
-    controller.state_path("followups", "principal-1").mkdir(parents=True)
-    followup = controller.state_path("followups", "principal-1", "followup.1.md")
-    followup.write_text("Focus on recent marginal progress.\n")
-
-    observed: dict[str, Any] = {"inputs": [], "options": []}
-
-    class FakeThreadOptions:
-        def __init__(self, **values: Any) -> None:
-            observed["options"].append(values)
-
-    class FakeThread:
-        def __init__(self, thread_id: str = "thread-123") -> None:
-            self.id = thread_id
-
-        async def run(self, prompt_text: str) -> SimpleNamespace:
-            observed["inputs"].append(prompt_text)
-            usage = SimpleNamespace(input_tokens=120, cached_input_tokens=40, output_tokens=30)
-            return SimpleNamespace(final_response="completed", usage=usage)
-
-    class FakeCodex:
-        def __init__(self, **options: Any) -> None:
-            observed["codex_options"] = options
-
-        def start_thread(self, options: object) -> FakeThread:
-            return FakeThread()
-
-        def resume_thread(self, thread_id: str, options: object) -> FakeThread:
-            assert thread_id == "thread-123"
-            return FakeThread(thread_id)
-
-    monkeypatch.setattr(controller, "load_codex_sdk", lambda: (FakeCodex, FakeThreadOptions))
-    fake_codex = tmp_path / "codex-flex-tier"
-
-    def fake_wrapper(tier: str) -> Path:
-        assert tier == "flex"
-        return fake_codex
-
-    monkeypatch.setattr(controller, "codex_wrapper", fake_wrapper)
-
-    asyncio.run(controller.run_one_pass("principal-1"))
-    asyncio.run(controller.run_one_pass("principal-1"))
-
-    assert "Inspect the team independently." in observed["inputs"][0]
-    assert "Focus on recent marginal progress." in observed["inputs"][0]
-    assert observed["inputs"][1].startswith("Continue the autonomous campaign")
-    assert observed["options"][0]["model_reasoning_effort"] == "high"
-    assert observed["options"][0]["sandbox_mode"] == "workspace-write"
-    assert observed["options"][0]["network_access_enabled"] is True
-    assert observed["options"][0]["web_search_mode"] == "live"
-    assert observed["options"][0]["working_directory"] == str((tmp_path / "workspace").resolve())
-    assert observed["codex_options"]["codex_path_override"] == str(fake_codex)
-    assert controller.state_path("work", "principal-1", "thread-id").read_text().strip() == (
-        "thread-123"
-    )
-    usage_records = [
-        json.loads(line)
-        for line in controller.state_path("work", "principal-1", "usage.jsonl")
-        .read_text()
-        .splitlines()
-    ]
-    assert len(usage_records) == 2
-    assert usage_records[0]["total_tokens"] == 150
-    assert not list(controller.state_path("followups", "principal-1").iterdir())
-    last_run = controller.read_last_run("principal-1")
-    assert last_run is not None
-    assert last_run["status"] == "completed"
 
 
 def test_machine_readable_status_report_wait_and_limits(tmp_path: Path, monkeypatch: Any) -> None:

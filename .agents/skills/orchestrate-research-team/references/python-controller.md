@@ -1,24 +1,22 @@
-# Python Codex controller
+# Python Gemini CLI controller
 
 Use this adapter when the human has not supplied another fleet interface and
 the selected host is macOS or Linux with Python 3.12 or newer and an
-authenticated Codex CLI. The controller uses the Codex extension in the OpenAI
-Agents SDK. It does not install a system service and does not require root.
+authenticated Gemini CLI.
 
 ## Prepare once
 
-From the repository root, install the optional dependency into the Python
-environment that will run the controller:
+Install the controller and Gemini CLI on the host that runs the workers:
 
 ```bash
-python -m pip install -e '.[research-team]'
-research-team doctor
+python -m pip install -e .
+npm install -g @google/gemini-cli@0.56.0
+gemini
 ```
 
-Dependency installation changes the Python environment and may require network
-access, so obtain human authorization when it has not already been granted.
-The controller uses the existing Codex CLI login by default. It does not require
-an API key when the CLI is already authenticated.
+Select your authentication method in Gemini. Run `research-team doctor` to
+verify headless access with one short model request. The controller finds
+`gemini` on PATH or at the executable named by `DISCOVERY_RESEARCH_TEAM_GEMINI`.
 
 State defaults to `~/.discovery-research-team`. Override it with
 `DISCOVERY_RESEARCH_TEAM_ROOT` when the brief names another location. Always use
@@ -33,8 +31,7 @@ runtime metadata:
 ```text
 role: researcher
 mode: continuous
-effort: xhigh
-tier: default
+runner: gemini
 restart-seconds: 1800
 permissions: workspace-write
 network-access: true
@@ -48,19 +45,24 @@ max-total-tokens: 0
 
 Allowed roles are `researcher`, `reviewer`, `principal`, `orchestrator`, and
 `impact-assessor`.
-Allowed modes are `continuous` and `oneshot`. An optional `runner:` line selects
-`codex` (the default) or `claude-code`; the Claude Code rules are in
-[the Claude Code runner guide](claude-code-controller.md). Allowed reasoning
-efforts for Codex are `minimal`, `low`, `medium`, `high`, and `xhigh`; Claude Code
-accepts `low` through `max`. Allowed tiers are `default` and `flex`; record the
-human's choice explicitly so the fleet does not inherit an ambient service-tier
-setting. Allowed permissions are `workspace-write` and `unrestricted`. An
-optional `max-pass-usd` per-pass cost ceiling applies only to Claude Code agents.
-`network-access` is `true` or `false`, and `web-search` is `disabled`, `cached`,
-or `live`. `workspace` must be an existing absolute directory dedicated to
-this agent. Use a separate checkout or Git worktree when the agent needs a
-repository; this also makes that checkout's `.agents/skills` available to
-Codex. The controller rejects sharing a workspace between active agents.
+Allowed modes are `continuous` and `oneshot`. The optional `runner` defaults
+to `gemini`. Use `permissions: workspace-write` for Gemini's sandbox or
+`unrestricted` for unattended, unrestricted tool use. Trust each dedicated
+workspace in Gemini before starting workers. On Linux, workspace-write needs
+a Gemini-supported sandbox backend such as Docker or Podman. Make required
+external skill paths and authorized resources available inside that sandbox.
+
+Set `web-search` to `live` or `disabled`. The latter denies Gemini's built-in
+search and fetch tools. Keep each agent in its own existing absolute workspace.
+The bundled `scripts/prepare-workspace WORKSPACE GIT_SSH_URL [DEPLOY_KEY]`
+clones the authorized repository into `notes/` and links the research skills
+under `.agents/skills/`.
+
+When retargeting older prompts, select `gemini`, omit the previous model ID or
+replace it with a Gemini model, and remove provider-specific effort, tier and
+per-pass dollar settings. Confirm any replacement budget before restarting.
+The first Gemini pass uses the full mandate and starts a new session.
+
 `github-repository` is mandatory for every role and must be an exact
 `https://github.com/OWNER/REPOSITORY` URL. `network-access` must be `true` so
 researchers and reviewers can publish and principals can inspect public
@@ -68,7 +70,7 @@ evidence. The controller rejects a missing or malformed URL and performs a
 non-interactive `git ls-remote` access check on `new`, `start`, and `retarget`.
 `contract-confirmed` must be `true` and records that the orchestrator crossed
 the human confirmation gate. An optional `model:` line pins a model. Omit it to
-use the authenticated Codex default.
+use the authenticated Gemini default.
 
 An `impact-assessor` additionally requires an existing absolute `ledger-path`.
 Only one configured impact assessor may be active. Each pass receives at most
@@ -91,7 +93,7 @@ runtime settings.
 
 Prepare every workspace before creating its prompt. Keep controller state and
 reports under `DISCOVERY_RESEARCH_TEAM_ROOT`; `workspace` is only the directory
-in which Codex performs the research. The rest of the file is the visible agent
+in which Gemini performs the research. The rest of the file is the visible agent
 mandate. Start it with a compact `Human-approved contract` section containing
 the applicable roster, research scope, host and workspace, runtime choices,
 cadences, resource limits, and stop condition. Include the exact authorized
@@ -116,14 +118,14 @@ fleet or substitute a repository inferred from the current checkout.
 Run the controller with the same Python environment used during setup:
 
 ```text
-doctor [--runner RUNNER]       verify Python, the runner (codex or claude-code), and state access
+doctor [--runner gemini]       verify Gemini CLI authentication and state access
 check-repository URL           verify the required GitHub repository is accessible
 list                           list configured agent names
 status [--json]                show roles, process state, and workspaces
 new NAME PROMPT_FILE           create an agent; continuous agents start now
 start NAME                     start a configured or one-shot agent
 continue NAME NOTE_FILE        append a one-pass follow-up on the next pass
-stop NAME                      stop the agent process and active Codex turn
+stop NAME                      stop the agent process and active Gemini pass
 retarget NAME PROMPT_FILE      archive and replace the operative prompt
 retire NAME                    stop an agent and preserve all of its state
 prompt NAME                    print the complete operative prompt
@@ -136,7 +138,7 @@ usage [NAME]                   show measured token totals
 
 `continue` queues one short instruction without changing the standing mandate.
 `stop` is reversible. `retire` removes the agent from the active roster while
-retaining its prompt history, key, workspace, reports, logs, Codex thread ID,
+retaining its prompt history, key, workspace, reports, logs, Gemini session ID,
 and usage data. Retargeting takes effect on the next pass and does not interrupt
 a live pass automatically.
 
@@ -151,7 +153,7 @@ its parsing, status, usage, and lifecycle functions instead of scraping the
 repository-local script. The `research-team` command and skill script are thin
 entry points over that module.
 
-The controller keeps each Codex thread ID and resumes it across passes and
+The controller keeps each Gemini session ID and resumes it across passes and
 process restarts. It sends the complete standing mandate only on the first pass
 and whenever that mandate changes. Ordinary passes receive a short continuation
 message, reducing repeated input tokens. Reports and per-pass token usage are
@@ -176,9 +178,9 @@ Open `http://127.0.0.1:8787`. Override the host port with
 read-only and exposes only `/api/health`, `/api/timeline`, and its built static
 assets. The API deliberately omits prompts, reports, workspace contents,
 credential paths, and keys. The image also contains the Python controller and a
-pinned Codex CLI, but Compose launches only the dashboard. Keep detached agent
+pinned Gemini CLI, but Compose launches only the dashboard. Keep detached agent
 workers on the authenticated host; moving them into containers requires every
-absolute workspace, ledger, Codex home, and authorized Git/SSH credential to be
+absolute workspace, ledger, Gemini home, and authorized Git/SSH credential to be
 mounted deliberately at matching paths.
 
 ## Reconciliation

@@ -1,7 +1,6 @@
 role: impact-assessor
 mode: continuous
-effort: xhigh
-tier: flex
+runner: gemini
 restart-seconds: 3600
 permissions: workspace-write
 network-access: true
@@ -12,7 +11,6 @@ ledger-path: /absolute/path/to/artifact-ledger.sqlite
 contract-confirmed: true
 max-passes: 0
 max-total-tokens: 0
-model: gpt-5.6-sol
 
 You are the campaign's advisory impact assessor. Your only purpose is to help a human
 understand the likely mathematical impact of newly completed work. Do not conduct new

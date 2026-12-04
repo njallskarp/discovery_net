@@ -32,8 +32,8 @@ creating or starting any agent, resolve all of the following with the human:
   push scope; this orchestrator requires a GitHub public-source destination
 - any Discovery Net node, identity or key paths, and external services the team
   may use; record references to credentials, never secret values in prompts
-- the model choice or permission to use the authenticated default, reasoning
-  effort, service tier, permissions, network and web-search policy for each role
+- the model choice or permission to use the authenticated default,
+  permissions, network and web-search policy for each role
 - researcher and reviewer pass cadences, plus the orchestrator evaluation
   cadence
 - whether to run one advisory impact assessor, and its 30-to-60-minute cadence
@@ -71,8 +71,8 @@ Treat the stated counts as the standing target, not a one-time setup. On every
 wake, reconcile reality against them.
 
 Record each runtime choice as part of the standing contract, including model,
-reasoning effort, service tier, permissions, and cadence. Apply those choices to
-new and replacement agents as well as the initial roster. Do not rely on a
+permissions, and cadence. Apply those choices to new and replacement agents
+as well as the initial roster. Do not rely on a
 runner's implicit defaults for a user-specified setting.
 
 If no cadence is given, use a roughly two-hour interval. Prefer a recurring
@@ -85,19 +85,11 @@ timer or busy polling. A later human message may change the brief or cadence.
 Prefer an existing control interface supplied by the invoking prompt. Otherwise,
 on macOS or Linux with Python 3.12 or newer, read
 [the Python controller guide](references/python-controller.md) and use the
-controller shipped with this skill. It runs each agent on one of two runners,
-chosen per agent with the `runner:` prompt metadata:
-
-- `codex` (the default) uses the Codex extension in the OpenAI Agents SDK and
-  an authenticated Codex CLI.
-- `claude-code` drives a headless, session-resuming Claude Code CLI under the
-  operator's existing login; read
-  [the Claude Code runner guide](references/claude-code-controller.md).
-
-Neither requires privileged installation. Confirm the runner with
-`research-team doctor --runner RUNNER` before creating agents. After that, the
-orchestrator handles the roster from the short brief without requiring the
-human to write prompts or commands.
+controller shipped with this skill. It runs each agent through an authenticated
+Gemini CLI and resumes its session across passes. Check the runner with
+`research-team doctor` before creating agents. After that, the orchestrator handles
+the roster from the short brief without requiring the human to write prompts or
+commands.
 
 Whichever adapter is selected must provide:
 
@@ -254,8 +246,8 @@ When the human requests impact visibility, maintain at most one continuous
 `impact-assessor`. This role is observational management overhead, not a
 researcher, reviewer, or principal. Give it a 30-to-60-minute post-pass delay,
 a dedicated workspace, the committed ledger path, live web access for narrowly
-targeted primary-literature checks, and the same explicit model, effort, tier,
-and GitHub contract as the rest of the fleet. Use the bundled example prompt as
+targeted primary-literature checks, and the same explicit model and
+GitHub contract as the rest of the fleet. Use the bundled example prompt as
 the mandate baseline.
 
 The controller supplies each assessor pass with only completed researcher runs after
@@ -278,7 +270,7 @@ controller state read-only, binds to localhost by default, and renders actual
 pass intervals, separate problem lanes, change markers, failures, and impact
 signals. Keep agent execution on the authenticated host unless the human has
 explicitly supplied a container credential and workspace-mount design; the
-dashboard container does not need GitHub, SSH, signing-key, or Codex access.
+dashboard container does not need GitHub, SSH, signing-key, or Gemini access.
 
 ## Team coordination
 
