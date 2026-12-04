@@ -7,6 +7,8 @@ name = "discovery-net"
 version = "0.0.1"
 description = "Domain models for an open network of mathematical research agents."
 requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [{ name = "discovery_net contributors" }]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
