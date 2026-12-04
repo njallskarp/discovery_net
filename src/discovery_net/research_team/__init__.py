@@ -1,1 +1,1 @@
-"""Persistent Codex research-team controller."""
+"""Persistent Gemini CLI research-team controller."""

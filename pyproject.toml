@@ -36,9 +36,7 @@ research-team = "discovery_net.research_team.controller:main"
 research-team-dashboard = "discovery_net.research_team.dashboard:main"
 
 [project.optional-dependencies]
-research-team = [
-  "openai-agents>=0.22,<0.23",
-]
+research-team = []
 dev = [
   "mypy>=1.15",
   "pytest>=8.3",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-platform controller for a standing team of Codex or Claude Code research agents."""
+"""Cross-platform controller for a standing team of Gemini CLI research agents."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import asyncio
 import contextlib
 import fcntl
 import hashlib
-import importlib.metadata
 import json
 import os
 import re
@@ -22,12 +21,11 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from discovery_net.research_team import claude_code
+from discovery_net.research_team import gemini
 from discovery_net.research_team.impact import (
     ImpactContext,
     build_impact_context,
@@ -37,17 +35,11 @@ from discovery_net.research_team.impact import (
     run_identifier,
 )
 
-MINIMUM_SDK_VERSION = (0, 22, 0)
-MAXIMUM_SDK_VERSION = (0, 23, 0)
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 ROLES = {"researcher", "reviewer", "principal", "orchestrator", "impact-assessor"}
 MODES = {"continuous", "oneshot"}
-RUNNERS = {"codex", "claude-code"}
-CODEX_EFFORTS = {"minimal", "low", "medium", "high", "xhigh"}
-EFFORTS = CODEX_EFFORTS | claude_code.EFFORTS
-TIERS = {"default", "flex"}
 PERMISSIONS = {"workspace-write", "unrestricted"}
-WEB_SEARCH_MODES = {"disabled", "cached", "live"}
+WEB_SEARCH_MODES = {"disabled", "live"}
 GITHUB_OWNER_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 GITHUB_REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 GITHUB_ACCESS_TIMEOUT_SECONDS = 20
@@ -70,7 +62,7 @@ METADATA_KEYS = {
     "runner",
     "max-pass-usd",
 }
-OPTIONAL_METADATA_KEYS = {"model", "ledger-path", "runner", "max-pass-usd"}
+OPTIONAL_METADATA_KEYS = {"model", "ledger-path", "runner", "effort", "tier", "max-pass-usd"}
 TESTING = os.environ.get("DISCOVERY_RESEARCH_TEAM_TESTING") == "1"
 
 
@@ -86,7 +78,7 @@ def _handle_worker_signal(signum: int, frame: object) -> None:
     # Stop the CLI first: asyncio.run() only re-raises once its worker thread returns, and
     # that thread is blocked on the CLI process. Ending the CLI here lets the exception
     # reach the pass loop within seconds so the interruption is recorded as a failure.
-    claude_code.terminate_active(grace_seconds=5.0)
+    gemini.terminate_active(grace_seconds=5.0)
     raise WorkerStopped(f"worker received signal {signum} while a pass was running")
 
 
@@ -111,7 +103,6 @@ class PromptConfig:
     max_total_tokens: int | None
     model: str | None
     runner: str
-    max_pass_usd: float | None
     text: str
 
     @property
@@ -278,7 +269,7 @@ def verify_github_repository(value: str) -> str:
     raise ControllerError(f"GitHub repository is not accessible: {web_url} ({detail})")
 
 
-def parse_prompt(path: Path) -> PromptConfig:
+def parse_prompt(path: Path, *, for_execution: bool = True) -> PromptConfig:
     if not path.is_file():
         raise ControllerError(f"prompt file not found: {path}")
     text = path.read_text()
@@ -308,33 +299,19 @@ def parse_prompt(path: Path) -> PromptConfig:
         raise ControllerError(f"unsupported role: {metadata['role']}")
     if metadata["mode"] not in MODES:
         raise ControllerError(f"unsupported mode: {metadata['mode']}")
-    runner = metadata.get("runner", "codex")
-    if runner not in RUNNERS:
-        raise ControllerError(f"unsupported runner: {runner}")
-    if metadata["effort"] not in EFFORTS:
-        raise ControllerError(f"unsupported effort: {metadata['effort']}")
-    if metadata["tier"] not in TIERS:
-        raise ControllerError(f"unsupported tier: {metadata['tier']}")
-    max_pass_usd = parse_dollars(metadata.get("max-pass-usd", "0"), "max-pass-usd")
-    if runner == "claude-code":
-        if metadata["effort"] not in claude_code.EFFORTS:
-            raise ControllerError(
-                f"unsupported effort for claude-code: {metadata['effort']} "
-                f"(use one of {', '.join(sorted(claude_code.EFFORTS))})"
-            )
-        if metadata["tier"] != "default":
-            raise ControllerError("claude-code has no service tiers; use tier: default")
-        if metadata["web-search"] not in claude_code.WEB_SEARCH_MODES:
-            raise ControllerError("claude-code web-search must be disabled or live")
-    else:
-        if metadata["effort"] not in CODEX_EFFORTS:
-            raise ControllerError(f"unsupported effort for codex: {metadata['effort']}")
-        if max_pass_usd is not None:
-            raise ControllerError("max-pass-usd is only supported by the claude-code runner")
+    runner = metadata.get("runner", "gemini")
+    if for_execution:
+        if runner != "gemini":
+            raise ControllerError(f"unsupported runner: {runner}; use gemini")
+        for key in ("effort", "tier"):
+            if metadata.get(key, "default") != "default":
+                raise ControllerError(f"unsupported {key}: Gemini CLI uses its default")
+        if parse_dollars(metadata.get("max-pass-usd", "0"), "max-pass-usd") is not None:
+            raise ControllerError("Gemini CLI cannot enforce max-pass-usd")
+        if metadata["web-search"] not in WEB_SEARCH_MODES:
+            raise ControllerError("Gemini CLI web-search must be disabled or live")
     if metadata["permissions"] not in PERMISSIONS:
         raise ControllerError(f"unsupported permissions: {metadata['permissions']}")
-    if metadata["web-search"] not in WEB_SEARCH_MODES:
-        raise ControllerError(f"unsupported web-search mode: {metadata['web-search']}")
     if not parse_bool(metadata["contract-confirmed"], "contract-confirmed"):
         raise ControllerError("contract-confirmed must be true before an agent can be configured")
     workspace = Path(metadata["workspace"]).expanduser()
@@ -371,8 +348,8 @@ def parse_prompt(path: Path) -> PromptConfig:
     return PromptConfig(
         role=metadata["role"],
         mode=metadata["mode"],
-        effort=metadata["effort"],
-        tier=metadata["tier"],
+        effort=metadata.get("effort", "default"),
+        tier=metadata.get("tier", "default"),
         restart_seconds=restart_seconds,
         permissions=metadata["permissions"],
         network_access=network_access,
@@ -384,7 +361,6 @@ def parse_prompt(path: Path) -> PromptConfig:
         max_total_tokens=parse_limit(metadata["max-total-tokens"], "max-total-tokens"),
         model=metadata.get("model") or None,
         runner=runner,
-        max_pass_usd=max_pass_usd,
         text=text,
     )
 
@@ -416,7 +392,7 @@ def ensure_workspace_is_exclusive(name: str, workspace: Path) -> None:
     for other_name in agent_names():
         if other_name == name:
             continue
-        other = parse_prompt(prompt_path(other_name))
+        other = parse_prompt(prompt_path(other_name), for_execution=False)
         if other.workspace == workspace:
             raise ControllerError(
                 f"workspace is already assigned to {other_name}; each agent needs its own workspace"
@@ -427,7 +403,10 @@ def ensure_impact_assessor_is_unique(name: str, role: str) -> None:
     if role != "impact-assessor":
         return
     for other_name in agent_names():
-        if other_name != name and parse_prompt(prompt_path(other_name)).role == "impact-assessor":
+        if (
+            other_name != name
+            and parse_prompt(prompt_path(other_name), for_execution=False).role == "impact-assessor"
+        ):
             raise ControllerError("only one active impact-assessor is allowed")
 
 
@@ -456,26 +435,6 @@ def generate_key(name: str) -> None:
         encryption_algorithm=serialization.NoEncryption(),
     )
     atomic_write(key_path, encoded.decode(), mode=0o600)
-
-
-def codex_wrapper(tier: str) -> Path:
-    """Create a Python shim that pins the requested service tier for SDK-launched Codex."""
-    if tier not in TIERS:
-        raise ControllerError(f"unsupported tier: {tier}")
-    codex = shutil.which("codex")
-    if codex is None:
-        raise ControllerError("Codex CLI is not available on PATH")
-    wrapper = state_path("bin", f"codex-{tier}-tier")
-    source = (
-        "#!/usr/bin/env python3\n"
-        "import os\n"
-        "import sys\n"
-        f"codex = {codex!r}\n"
-        f"os.execv(codex, [codex, '--config', 'service_tier=\"{tier}\"', *sys.argv[1:]])\n"
-    )
-    if not wrapper.exists() or wrapper.read_text() != source:
-        atomic_write(wrapper, source, mode=0o755)
-    return wrapper
 
 
 def runtime_path(name: str) -> Path:
@@ -557,7 +516,7 @@ def spawn_worker(name: str) -> int | None:
         with state_path("launches.log").open("a") as log:
             log.write(f"{name} {nonce}\n")
         return None
-    preflight_runner(parse_prompt(require_agent(name)))
+    gemini.find_binary()
     work = state_path("work", name)
     work.mkdir(parents=True, exist_ok=True)
     log_path = work / "agent.log"
@@ -714,7 +673,7 @@ def retire_agent(name: str) -> None:
 def status_records() -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for name in agent_names():
-        config = parse_prompt(prompt_path(name))
+        config = parse_prompt(prompt_path(name), for_execution=False)
         runtime = running_runtime(name)
         usage = usage_totals(name)
         records.append(
@@ -840,7 +799,14 @@ def usage_totals(name: str | None) -> dict[str, int]:
         "cached_input_tokens": sum(int(item.get("cached_input_tokens", 0)) for item in records),
         "output_tokens": sum(int(item.get("output_tokens", 0)) for item in records),
     }
-    totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
+    totals["total_tokens"] = sum(
+        int(
+            item.get(
+                "total_tokens", int(item.get("input_tokens", 0)) + int(item.get("output_tokens", 0))
+            )
+        )
+        for item in records
+    )
     return totals
 
 
@@ -860,73 +826,9 @@ def show_usage(name: str | None) -> None:
     print(json.dumps(totals, indent=2))
 
 
-def version_tuple(version: str) -> tuple[int, int, int]:
-    parts = version.split(".")
-    try:
-        parsed = tuple(int(part) for part in parts[:3])
-    except ValueError as exc:
-        raise ControllerError(f"cannot parse OpenAI Agents SDK version: {version}") from exc
-    if len(parsed) != 3:
-        raise ControllerError(f"cannot parse OpenAI Agents SDK version: {version}")
-    return parsed
-
-
-def load_codex_sdk() -> tuple[Any, Any]:
-    try:
-        version = importlib.metadata.version("openai-agents")
-        parsed = version_tuple(version)
-        if not MINIMUM_SDK_VERSION <= parsed < MAXIMUM_SDK_VERSION:
-            raise ControllerError(
-                f"openai-agents must be at least 0.22 and below 0.23; found {version}"
-            )
-        codex_module = import_module("agents.extensions.experimental.codex")
-        Codex = codex_module.Codex
-        ThreadOptions = codex_module.ThreadOptions
-    except importlib.metadata.PackageNotFoundError as exc:
-        raise ControllerError(
-            "OpenAI Agents SDK is missing; install this repository with "
-            "python -m pip install -e '.[research-team]'"
-        ) from exc
-    except ImportError as exc:
-        raise ControllerError("the installed OpenAI Agents SDK lacks the Codex extension") from exc
-    return Codex, ThreadOptions
-
-
-def doctor(runner: str = "codex") -> None:
-    if runner not in RUNNERS:
-        raise ControllerError(f"unsupported runner: {runner}")
-    if runner == "claude-code":
-        ensure_state()
-        try:
-            summary = claude_code.doctor()
-        except claude_code.ClaudeCodeError as exc:
-            raise ControllerError(str(exc)) from exc
-        print(f"controller ready on {sys.platform}; {summary}; state {state_root()}")
-        return
-    try:
-        sdk_version = importlib.metadata.version("openai-agents")
-    except importlib.metadata.PackageNotFoundError as exc:
-        raise ControllerError(
-            "OpenAI Agents SDK is missing; install this repository with "
-            "python -m pip install -e '.[research-team]'"
-        ) from exc
-    load_codex_sdk()
-    codex = shutil.which("codex")
-    if codex is None:
-        raise ControllerError("Codex CLI is not available on PATH")
-    version = subprocess.run([codex, "--version"], check=False, text=True, capture_output=True)
-    if version.returncode != 0:
-        raise ControllerError("Codex CLI could not start")
-    login = subprocess.run([codex, "login", "status"], check=False, text=True, capture_output=True)
-    if login.returncode != 0:
-        raise ControllerError("Codex CLI is not authenticated")
+def doctor() -> None:
     ensure_state()
-    for tier in sorted(TIERS):
-        codex_wrapper(tier)
-    print(
-        f"controller ready on {sys.platform}; openai-agents {sdk_version}; "
-        f"{version.stdout.strip()}; state {state_root()}"
-    )
+    print(f"{gemini.doctor()}; state {state_root()}")
 
 
 def check_repository(repository: str) -> None:
@@ -939,120 +841,45 @@ def next_followup(name: str) -> Path | None:
     return paths[0] if paths else None
 
 
-def pass_input(name: str, config: PromptConfig, thread_id: str | None) -> tuple[str, Path | None]:
+def pass_input(config: PromptConfig, name: str, session_id: str | None) -> str:
     digest_path = state_path("work", name, "prompt.sha256")
     previous_digest = digest_path.read_text().strip() if digest_path.exists() else None
-    if thread_id is None or previous_digest != config.digest:
-        prompt = config.text
-    else:
-        prompt = (
-            "Continue the autonomous campaign under your existing standing mandate. "
-            "Inspect the current workspace and prior thread context, then pursue the "
-            "highest-value concrete next step."
-        )
-    followup = next_followup(name)
-    if followup is not None:
-        prompt += "\n\n## Orchestrator follow-up for this pass\n" + followup.read_text()
-    return prompt, followup
-
-
-@dataclass(frozen=True)
-class PassOutcome:
-    response: str
-    conversation_id: str | None
-    input_tokens: int
-    cached_input_tokens: int
-    output_tokens: int
-    cost_usd: float | None
-
-
-def preflight_runner(config: PromptConfig) -> None:
-    if config.runner == "claude-code":
-        claude_code.find_claude()
-        return
-    load_codex_sdk()
-    codex_wrapper(config.tier)
-
-
-def conversation_id_path(config: PromptConfig, name: str) -> Path:
-    filename = "session-id" if config.runner == "claude-code" else "thread-id"
-    return state_path("work", name, filename)
-
-
-async def run_codex_pass(config: PromptConfig, prompt: str, thread_id: str | None) -> PassOutcome:
-    Codex, ThreadOptions = load_codex_sdk()
-    sandbox_mode = (
-        "danger-full-access" if config.permissions == "unrestricted" else "workspace-write"
-    )
-    options = ThreadOptions(
-        model=config.model,
-        sandbox_mode=sandbox_mode,
-        working_directory=str(config.workspace),
-        skip_git_repo_check=True,
-        model_reasoning_effort=config.effort,
-        network_access_enabled=config.network_access,
-        web_search_mode=config.web_search,
-        approval_policy="never",
-    )
-    codex = Codex(codex_path_override=str(codex_wrapper(config.tier)))
-    thread = codex.resume_thread(thread_id, options) if thread_id else codex.start_thread(options)
-    result = await thread.run(prompt)
-    usage = result.usage
-    return PassOutcome(
-        response=result.final_response,
-        conversation_id=thread.id or thread_id,
-        input_tokens=int(usage.input_tokens) if usage is not None else 0,
-        cached_input_tokens=int(usage.cached_input_tokens) if usage is not None else 0,
-        output_tokens=int(usage.output_tokens) if usage is not None else 0,
-        cost_usd=None,
-    )
-
-
-def run_claude_code_pass(config: PromptConfig, prompt: str, session_id: str | None) -> PassOutcome:
-    try:
-        result = claude_code.run_pass(
-            prompt=prompt,
-            fresh_prompt=config.text if session_id else prompt,
-            workspace=config.workspace,
-            model=config.model,
-            effort=config.effort,
-            permissions=config.permissions,
-            web_search=config.web_search,
-            session_id=session_id,
-            max_pass_usd=config.max_pass_usd,
-        )
-    except claude_code.ClaudeCodeError as exc:
-        raise ControllerError(str(exc)) from exc
-    return PassOutcome(
-        response=result.response,
-        conversation_id=result.session_id,
-        input_tokens=result.input_tokens + result.cache_creation_input_tokens,
-        cached_input_tokens=result.cached_input_tokens,
-        output_tokens=result.output_tokens,
-        cost_usd=result.cost_usd,
+    if session_id is None or previous_digest != config.digest:
+        return config.text
+    return (
+        "Continue the autonomous campaign under your existing standing mandate. "
+        "Inspect the current workspace and prior thread context, then pursue the "
+        "highest-value concrete next step."
     )
 
 
 async def run_one_pass(name: str) -> PromptConfig:
     config = parse_prompt(require_agent(name))
-    id_path = conversation_id_path(config, name)
+    id_path = state_path("work", name, "gemini-session-id")
     conversation_id = id_path.read_text().strip() if id_path.exists() else None
-    prompt, followup = pass_input(name, config, conversation_id)
+    followup = next_followup(name)
+    supplement = ""
+    if followup is not None:
+        supplement = "\n\n## Orchestrator follow-up for this pass\n" + followup.read_text()
     impact_context: ImpactContext | None = None
     if config.role == "impact-assessor":
         if config.ledger_path is None:
             raise ControllerError("impact-assessor prompt has no ledger-path")
         impact_context = build_impact_context(state_root(), config.ledger_path)
-        prompt += impact_prompt(impact_context)
+        supplement += impact_prompt(impact_context)
     started_at = iso_timestamp()
-    if config.runner == "claude-code":
-        outcome = await asyncio.to_thread(run_claude_code_pass, config, prompt, conversation_id)
-    else:
-        outcome = await run_codex_pass(config, prompt, conversation_id)
+    outcome = await asyncio.to_thread(
+        gemini.run_pass,
+        prompt=pass_input(config, name, conversation_id) + supplement,
+        fresh_prompt=config.text + supplement,
+        workspace=config.workspace,
+        model=config.model,
+        permissions=config.permissions,
+        web_search=config.web_search,
+        session_id=conversation_id,
+    )
     finished_at = iso_timestamp()
-    resolved_conversation_id = outcome.conversation_id
-    if resolved_conversation_id:
-        atomic_write(id_path, resolved_conversation_id + "\n")
+    atomic_write(id_path, outcome.session_id + "\n")
     run_timestamp = timestamp()
     response = outcome.response.rstrip() + "\n"
     if impact_context is not None:
@@ -1077,7 +904,7 @@ async def run_one_pass(name: str) -> PromptConfig:
         "runner": config.runner,
         "started_at": started_at,
         "finished_at": finished_at,
-        "thread_id": resolved_conversation_id,
+        "thread_id": outcome.session_id,
         "model": config.model,
         "effort": config.effort,
         "tier": config.tier,
@@ -1085,10 +912,8 @@ async def run_one_pass(name: str) -> PromptConfig:
         "input_tokens": outcome.input_tokens,
         "cached_input_tokens": outcome.cached_input_tokens,
         "output_tokens": outcome.output_tokens,
-        "total_tokens": outcome.input_tokens + outcome.output_tokens,
+        "total_tokens": outcome.total_tokens,
     }
-    if outcome.cost_usd is not None:
-        usage_record["cost_usd"] = outcome.cost_usd
     append_json(state_path("work", name, "usage.jsonl"), usage_record)
     atomic_write(state_path("work", name, "prompt.sha256"), config.digest + "\n")
     if followup is not None:
@@ -1099,7 +924,7 @@ async def run_one_pass(name: str) -> PromptConfig:
             "status": "completed",
             "started_at": started_at,
             "finished_at": finished_at,
-            "thread_id": resolved_conversation_id,
+            "thread_id": outcome.session_id,
             "report": str(report_path),
         },
     )
@@ -1166,7 +991,7 @@ def _worker_loop(name: str) -> None:
         except Exception as exc:
             stopped = isinstance(exc, WorkerStopped)
             if stopped:
-                claude_code.terminate_active()
+                gemini.terminate_active()
             finished_at = iso_timestamp()
             append_json(
                 state_path("work", name, "failures.jsonl"),
@@ -1211,7 +1036,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="research-team")
     subparsers = parser.add_subparsers(dest="command", required=True)
     doctor_parser = subparsers.add_parser("doctor")
-    doctor_parser.add_argument("--runner", choices=sorted(RUNNERS), default="codex")
+    doctor_parser.add_argument("--runner", choices=["gemini"], default="gemini")
     repository = subparsers.add_parser("check-repository")
     repository.add_argument("repository")
     subparsers.add_parser("list")
@@ -1268,7 +1093,7 @@ def build_parser() -> argparse.ArgumentParser:
 def dispatch(arguments: argparse.Namespace) -> None:
     command = arguments.command
     if command == "doctor":
-        doctor(arguments.runner)
+        doctor()
     elif command == "check-repository":
         check_repository(arguments.repository)
     elif command == "list":
@@ -1308,7 +1133,7 @@ def dispatch(arguments: argparse.Namespace) -> None:
 def main(arguments: Sequence[str] | None = None) -> int:
     try:
         dispatch(build_parser().parse_args(arguments))
-    except ControllerError as exc:
+    except (ControllerError, gemini.GeminiError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
