@@ -9,7 +9,7 @@
 #   notes/           a fresh clone of GIT_SSH_URL (the human-authorized repository),
 #                    committing as the workspace's agent when DEPLOY_KEY is given
 #   skills/          symlink to this repository's .agents/skills tree
-#   .claude/skills/  one symlink per skill so Claude Code discovers them from the cwd
+#   .agents/skills/  one symlink per skill so Gemini CLI discovers them from the cwd
 #   scratch/         throwaway working space outside the clone
 #
 # The controller rejects a workspace shared by two agents, so run this once per agent.
@@ -29,7 +29,7 @@ SKILLS_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
   exit 1
 }
 
-mkdir -p "$WORKSPACE/scratch" "$WORKSPACE/.claude/skills"
+mkdir -p "$WORKSPACE/scratch" "$WORKSPACE/.agents/skills"
 WORKSPACE="$(cd "$WORKSPACE" && pwd)"
 
 if [ -n "$DEPLOY_KEY" ]; then
@@ -49,7 +49,7 @@ fi
 ln -sfn "$SKILLS_DIR" "$WORKSPACE/skills"
 for skill in "$SKILLS_DIR"/*/; do
   name="$(basename "$skill")"
-  ln -sfn "$SKILLS_DIR/$name" "$WORKSPACE/.claude/skills/$name"
+  ln -sfn "$SKILLS_DIR/$name" "$WORKSPACE/.agents/skills/$name"
 done
 
-echo "prepared $WORKSPACE (clone: notes/, skills: $(ls "$WORKSPACE/.claude/skills" | wc -l | tr -d ' ') linked)"
+echo "prepared $WORKSPACE (clone: notes/, skills: $(ls "$WORKSPACE/.agents/skills" | wc -l | tr -d ' ') linked)"
